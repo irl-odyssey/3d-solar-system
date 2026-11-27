@@ -1,119 +1,199 @@
-import { bodies } from './data.js';
-import { createSolarSystem } from './scene.js';
+import { planets, sun } from './data.js';
 import './style.css';
 
 const $ = (id) => document.getElementById(id);
-const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+const pad = (value) => String(value).padStart(2, '0');
 const events = new AbortController();
-let selected = bodies.find((body) => body.id === 'earth');
-let paused = motionPreference.matches;
+const { signal } = events;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let active = null;
+let selected = null;
+let panelOpen = false;
+let motion = !reducedMotion.matches;
 let scene;
 
-const buttons = bodies.map((body, index) => {
+for (const planet of planets) $('destination').append(new Option(planet.name, planet.id));
+
+function readUrl() {
+  const params = new URLSearchParams(location.search);
+  const planet = planets.find(({ id }) => id === params.get('planet'));
+  active = planet?.id ?? null;
+  selected = planet?.missions.some(({ slug }) => slug === params.get('mission')) ? params.get('mission') : null;
+}
+
+function writeUrl() {
+  const params = new URLSearchParams(location.search);
+  params.delete('planet');
+  params.delete('mission');
+  if (active) params.set('planet', active);
+  if (selected) params.set('mission', selected);
+  const query = params.toString();
+  history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
+}
+
+function entryButton(index, label, count, accent, onClick, pressed) {
   const item = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'planet-button';
-  button.dataset.body = body.id;
-  button.style.setProperty('--planet-color', body.color);
-  button.innerHTML = `<span class="planet-dot" aria-hidden="true"></span><span>${body.name}</span><span class="planet-index" aria-hidden="true">${String(index).padStart(2, '0')}</span>`;
-  button.addEventListener('click', () => select(body.id), { signal: events.signal });
+  button.style.setProperty('--accent', accent);
+  button.setAttribute('aria-pressed', String(pressed));
+  const number = document.createElement('span');
+  number.className = 'entry-index';
+  number.textContent = pad(index);
+  const name = document.createElement('span');
+  name.textContent = label;
+  button.append(number, name);
+  if (count !== undefined) {
+    const total = document.createElement('span');
+    total.className = 'entry-count';
+    total.textContent = pad(count);
+    button.append(total);
+  }
+  button.addEventListener('click', onClick);
   item.append(button);
-  $('planet-list').append(item);
-  return button;
-});
-
-function select(id, announce = true) {
-  selected = bodies.find((body) => body.id === id);
-  buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.body === id)));
-  $('body-number').textContent = `${String(bodies.indexOf(selected) + 1).padStart(2, '0')} / 09`;
-  $('body-kind').textContent = selected.kind;
-  $('body-name').textContent = selected.name;
-  $('body-description').textContent = selected.description;
-  $('body-distance').textContent = selected.distance;
-  $('body-year').textContent = selected.year;
-  $('body-day').textContent = selected.day;
-  $('focus-label').textContent = `Focus on ${selected.name}`;
-  $('body-art').style.setProperty('--body-color', selected.color);
-  $('body-art').dataset.surface = selected.surface;
-  $('body-art').classList.toggle('has-rings', Boolean(selected.rings));
-  if (announce) $('selection-status').textContent = `${selected.name}. ${selected.description}`;
-  scene?.select(id);
-  $('view-mode').textContent = $('fallback').hidden ? 'OVERVIEW' : 'TEXT VIEW';
+  return item;
 }
 
-function updateMotion() {
-  $('toggle-motion').setAttribute('aria-pressed', String(paused));
-  $('motion-label').textContent = paused ? 'Resume orbits' : 'Pause orbits';
-  $('motion-symbol').textContent = paused ? '▶' : 'Ⅱ';
-  if ($('fallback').hidden) $('motion-status').textContent = paused ? 'PAUSED' : 'IN MOTION';
-  scene?.setPaused(paused);
+function render() {
+  const planet = planets.find(({ id }) => id === active);
+  const mission = planet?.missions.find(({ slug }) => slug === selected);
+  $('destination').value = active ?? '';
+  $('overview').hidden = !active;
+  $('map-title').textContent = (mission?.name ?? planet?.name ?? 'All worlds').toUpperCase();
+  $('mission-panel').hidden = !panelOpen;
+  $('panel-toggle').setAttribute('aria-expanded', String(panelOpen));
+  $('mission-panel').style.setProperty('--accent', planet?.accent ?? '#5eead4');
+
+  $('panel-kind').textContent = planet ? `${planet.kind} / ${pad(planets.indexOf(planet) + 1)}` : 'SECTOR / SOLAR SYSTEM';
+  $('panel-title').textContent = planet?.name ?? 'All worlds';
+  $('panel-description').textContent = planet?.description ?? sun.description;
+  $('panel-description').hidden = Boolean(mission);
+  $('panel-facts').hidden = !planet || Boolean(mission);
+  if (planet) {
+    $('fact-distance').textContent = planet.distance;
+    $('fact-year').textContent = planet.year;
+    $('fact-day').textContent = planet.day;
+  }
+  $('mission-detail').hidden = !mission;
+  if (mission) {
+    $('mission-name').textContent = mission.name;
+    $('mission-meta').textContent = `${mission.agency} / ${mission.when}`;
+    $('mission-summary').textContent = mission.summary;
+    $('mission-link').href = mission.href;
+  }
+
+  $('list-title').textContent = planet ? 'MISSIONS IN ORBIT' : 'DESTINATIONS';
+  $('entries').replaceChildren(...(planet
+    ? planet.missions.map((item, index) => entryButton(index + 1, item.name, undefined, planet.accent, () => selectMission(planet.id, item.slug), item.slug === selected))
+    : planets.map((item, index) => entryButton(index + 1, item.name, item.missions.length, item.accent, () => focusPlanet(item.id), false))));
+}
+
+function announce(text) {
+  $('selection-status').textContent = text;
+}
+
+function focusPlanet(id) {
+  active = id;
+  selected = null;
+  panelOpen = panelOpen || Boolean(id);
+  scene?.focus(id);
+  render();
+  writeUrl();
+  const planet = planets.find((item) => item.id === id);
+  announce(planet ? `${planet.name}. ${planet.missions.length} missions in orbit.` : 'All worlds.');
+}
+
+function selectMission(planetId, slug) {
+  if (active !== planetId) {
+    active = planetId;
+    scene?.focus(planetId);
+  }
+  selected = slug;
+  panelOpen = true;
+  scene?.select(slug);
+  render();
+  writeUrl();
+  const mission = planets.find(({ id }) => id === planetId).missions.find((item) => item.slug === slug);
+  announce(`${mission.name}. ${mission.summary}`);
+}
+
+function backToPlanet() {
+  selected = null;
+  scene?.select(null);
+  render();
+  writeUrl();
+}
+
+function setMotion(enabled) {
+  motion = enabled;
+  $('motion-toggle').setAttribute('aria-pressed', String(motion));
+  scene?.motion(motion);
 }
 
 function showFallback(error) {
-  console.error('The 3D observatory is unavailable:', error);
+  console.error('The 3D solar system is unavailable:', error);
   scene?.dispose();
   scene = undefined;
-  $('solar-canvas').hidden = true;
-  $('planet-labels').hidden = true;
-  $('fallback').hidden = false;
-  $('fallback-reason').textContent = '3D rendering is unavailable in this browser or the graphics context was lost. Reload to retry 3D.';
-  $('scene-hint').textContent = 'TEXT FIELD GUIDE';
-  $('view-mode').textContent = 'TEXT VIEW';
-  $('motion-status').textContent = '3D UNAVAILABLE';
-  ['toggle-motion', 'orbit-speed', 'focus-body', 'reset-view'].forEach((id) => { $(id).disabled = true; });
+  $('stage').setAttribute('aria-busy', 'false');
+  $('loading').textContent = '3D rendering is unavailable in this browser. Use the destination list to explore every world and mission.';
+  $('loading').hidden = false;
+  document.querySelectorAll('[data-camera], #motion-toggle').forEach((button) => { button.disabled = true; });
+  panelOpen = true;
+  render();
 }
 
-select(selected.id, false);
-updateMotion();
+$('destination').addEventListener('change', (event) => focusPlanet(event.target.value || null), { signal });
+$('overview').addEventListener('click', () => focusPlanet(null), { signal });
+$('back-to-planet').addEventListener('click', backToPlanet, { signal });
+$('panel-toggle').addEventListener('click', () => { panelOpen = !panelOpen; render(); }, { signal });
+$('motion-toggle').addEventListener('click', () => setMotion(!motion), { signal });
+document.querySelectorAll('[data-camera]').forEach((button) => {
+  button.addEventListener('click', () => {
+    const action = button.dataset.camera;
+    if (action === 'recenter') scene?.recenter();
+    else scene?.[action](Number(button.dataset.direction));
+  }, { signal });
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.target instanceof HTMLSelectElement) return;
+  if (selected) backToPlanet();
+  else if (active) focusPlanet(null);
+}, { signal });
+reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) setMotion(false); }, { signal });
+
+readUrl();
+panelOpen = Boolean(active);
+render();
+setMotion(motion);
 
 try {
+  const { createSolarSystem } = await import('./scene.js');
   scene = createSolarSystem({
-    canvas: $('solar-canvas'),
-    labelLayer: $('planet-labels'),
-    reducedMotion: motionPreference.matches,
-    onSelect: select,
-    onUnavailable: showFallback,
+    host: $('stage'),
+    sun,
+    planets,
+    onPlanet: focusPlanet,
+    onMission: selectMission,
+    onOverview: () => focusPlanet(null),
+    onError: showFallback,
   });
-  scene.select(selected.id);
-  scene.setPaused(paused);
+  scene.motion(motion);
+  if (active) scene.focus(active);
+  if (selected) scene.select(selected);
+  $('loading').hidden = true;
+  $('stage').setAttribute('aria-busy', 'false');
 } catch (error) {
   showFallback(error);
 }
-
-$('toggle-motion').addEventListener('click', () => {
-  paused = !paused;
-  updateMotion();
-}, { signal: events.signal });
-$('orbit-speed').addEventListener('change', (event) => {
-  scene?.setSpeed(Number(event.target.value));
-}, { signal: events.signal });
-$('focus-body').addEventListener('click', () => {
-  scene?.focus(selected.id);
-  $('view-mode').textContent = `FOLLOWING ${selected.name.toUpperCase()}`;
-  $('scene-container').scrollIntoView({ block: 'nearest' });
-}, { signal: events.signal });
-$('reset-view').addEventListener('click', () => {
-  scene?.reset();
-  $('view-mode').textContent = 'OVERVIEW';
-}, { signal: events.signal });
-motionPreference.addEventListener('change', () => {
-  scene?.setReducedMotion(motionPreference.matches);
-  if (motionPreference.matches) {
-    paused = true;
-    updateMotion();
-  }
-}, { signal: events.signal });
 
 export function dispose() {
   events.abort();
   scene?.dispose();
   scene = undefined;
-  buttons.forEach((button) => button.parentElement?.remove());
 }
 
 // Keep back/forward-cache restores usable; a normal page exit releases GPU resources.
 window.addEventListener('pagehide', (event) => {
   if (!event.persisted) dispose();
-}, { signal: events.signal });
+}, { signal });
 if (import.meta.hot) import.meta.hot.dispose(dispose);
